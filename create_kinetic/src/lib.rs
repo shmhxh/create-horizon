@@ -48,7 +48,7 @@ const ANGLE: &str = "angle";
 
 /// How many server ticks a crank stays turned after the last click: a player holding
 /// right-click clicks faster than this, and letting go expires the hold.
-const HOLD_TICKS: i64 = 8;
+const HOLD_TICKS: i64 = 40;
 
 /// A block's kind, from its id: the vocabulary this slice carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +127,73 @@ fn property_of<'a>(serialized: &'a str, name: &str) -> Option<&'a str> {
 /// The packed position of a block.
 fn packed(pos: [i32; 3]) -> i64 {
     BlockPos::new(pos[0], pos[1], pos[2]).pack()
+}
+
+/// The six unit neighbours.
+const NEIGHBOURS: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
+/// Add the kinetic block at `pos`, and the kinetic blocks touching it, to the book.
+///
+/// `block_changed` alone is not enough to learn where the blocks are: it fires when a block
+/// changes, and a block that was already in the world — a saved world, a schematic, a command —
+/// never changes at load time. A player's first right-click on a crank is the one moment the mod
+/// is certain to be told about that spot, so it records the neighbourhood then.
+///
+/// The walk is one step deep on purpose: a network is discovered outwards from a crank the player
+/// actually uses, and anything further away is picked up the next time they turn one.
+fn record_neighbourhood(host: &mut dyn ServerHost, around: [i32; 3]) {
+    let Some(level) = host.level("minecraft:overworld") else {
+        return;
+    };
+    let mut found = Vec::new();
+    for offset in [[0, 0, 0]].into_iter().chain(NEIGHBOURS) {
+        let pos = [
+            around[0] + offset[0],
+            around[1] + offset[1],
+            around[2] + offset[2],
+        ];
+        // The block's registry name, and whether it is one of ours.
+        let Some(kind) = level
+            .block(host, pos)
+            .and_then(|key| kind_of_from_key(host, key))
+        else {
+            continue;
+        };
+        // A crank is a source and has no `axis`; everything else carries one.
+        let axis = if kind == Kind::Crank {
+            Axis::Y
+        } else {
+            let Some(axis) = level
+                .block_property(host, pos, AXIS)
+                .and_then(|value| Axis::from_str(&value))
+            else {
+                continue;
+            };
+            axis
+        };
+        found.push((
+            packed(pos),
+            Kinetic {
+                kind,
+                pos,
+                axis,
+            },
+        ));
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut book = book();
+    for (key, kinetic) in found {
+        book.blocks.insert(key, kinetic);
+    }
 }
 
 #[mod_api::horizon_mod]
@@ -341,9 +408,13 @@ impl BlockPart for CrankPart {
             return None;
         }
         let _ = state;
+        // Learn this spot and its neighbours before starting the turn: a block that was already
+        // in the world never fired `block_changed`, so the book would otherwise be empty and the
+        // tick would return early.
+        record_neighbourhood(host, pos);
         let mut book = book();
         book.now += 1;
-        book.turning = Some((packed([pos[0], pos[1], pos[2]]), book.now));
+        book.turning = Some((packed(pos), book.now));
         Some(mod_api::InteractionResult::Success)
     }
 }
