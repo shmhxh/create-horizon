@@ -1,0 +1,7 @@
+{
+  "multipart": [
+    { "when": { "axis": "x" }, "apply": { "model": "create_kinetic:block/shaft", "x": 90, "y": 90 } },
+    { "when": { "axis": "y" }, "apply": { "model": "create_kinetic:block/shaft" } },
+    { "when": { "axis": "z" }, "apply": { "model": "create_kinetic:block/shaft", "x": 90 } }
+  ]
+}
