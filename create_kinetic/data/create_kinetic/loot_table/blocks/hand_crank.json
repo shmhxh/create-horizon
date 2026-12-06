@@ -1,0 +1,12 @@
+{
+  "pools": [
+    {
+      "bonus_rolls": 0.0,
+      "condition": { "type": "minecraft:survives_explosion" },
+      "entries": [{ "name": "create_kinetic:hand_crank", "type": "minecraft:item" }],
+      "rolls": 1.0
+    }
+  ],
+  "random_sequence": "create_kinetic:blocks/hand_crank",
+  "type": "minecraft:block"
+}
