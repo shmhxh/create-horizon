@@ -107,3 +107,8 @@ cargo test
 - 跨 build 编译需同时满足：只用 mod API + 包内有 `uses.json` + 各项在目标 build 的 `surface.json` 未变
 - `uses.json` 由 `cargo horizon-mod build` 生成，hash 是 SDK 对 API 签名的指纹，**无法手工构造**
 - 判断 mod 是否加载：日志搜 `starting with the last world's mods`；方块注册用 `/give` 验证
+
+## 6/12日停止原因
+
+- 时间已是8：30，需要休息
+- token不够用了
