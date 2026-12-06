@@ -37,6 +37,7 @@ packages/
   mod2-final.tgz                     最终源码原始传输包
   mod-v1.tar.gz                      首版原始传输包
 VERIFICATION.md                      完整验证报告
+FINDINGS-uses-json.md                 关键发现：uses.json 是新工具拒绝加载的原因
 PHONE-SIDE.md                        手机端验证记录
 ```
 
