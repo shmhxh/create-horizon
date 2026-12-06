@@ -95,3 +95,27 @@ Horizon 启动时唯一一处报告 mod 数量：
 ```
 
 `N` 即已生效的 mod 数量。若 `N` 未随新增 mod 增加，说明「已安装但未生效」。
+## hash 字段的逆向尝试（结论：不可手工构造）
+
+对 `carryon` 的 519 条样本做了分析：
+
+- `hash` 全部为 **32 位 hex**（MD5 长度），但同一 hash 可对应多个不同 `id`（例如有 35 条共享同一 hash），说明它是对某个**共同签名原文**算的指纹，而非对 `id` 字符串本身。
+- 尝试用 MD5 直接计算 `id` 原文、去前缀形式、小写形式等候选输入，**均不匹配**。
+
+结论：该 hash 由 SDK 侧对 API 签名的规范化表示（含类型信息，可能含上下文）计算得出，无法从 `id` 反推。
+进一步印证：**`uses.json` 必须由构建工具生成，手工构造不可行。**
+
+### 参考：稀缺条目的完整清单（carryon 样本）
+
+| id | hash |
+|---|---|
+| `capability:registries` | `2d511d9adee14cb3f84921d93b664c15` |
+| `macro:horizon_mod` | `dd5820eaf44c3c9cddcad4d85933fca4` |
+| `part:block` | `b01d711e4da4a88887ab44f5b3e392b3` |
+| `part:block_entity` | `ecd54982a72ff2c549693f6b31fd1b8e` |
+| `part:entity` | `39de1e7c3068d335c26f010c56ec5a04` |
+| `part:item` | `e68d8751e1a6de7ec8d17e3356bead2f` |
+| `fn:java_math::pow` | `297cd7b80d90f15238d4ce408f08338c` |
+| `fn:strict_math::pow` | `297cd7b80d90f15238d4ce408f08338c` |
+
+注意 `fn:java_math::pow` 与 `fn:strict_math::pow` 的 hash 相同 —— 印证 hash 描述的是「被调用的实现」，与命名空间路径无关。
