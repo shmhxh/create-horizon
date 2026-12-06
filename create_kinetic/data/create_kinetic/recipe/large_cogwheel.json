@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": { "P": "minecraft:oak_planks", "C": "create_kinetic:cogwheel" },
+  "pattern": ["PPP", "PCP", "PPP"],
+  "result": { "count": 1, "id": "create_kinetic:large_cogwheel" }
+}
