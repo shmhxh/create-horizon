@@ -1,0 +1,213 @@
+# Build create_kinetic.hmod — never publishes a release.
+#
+# This is the build half: it produces the package as a downloadable workflow artifact so anyone
+# can fetch a freshly built .hmod without a local Horizon toolchain. Publishing is a separate,
+# manual decision: see .github/workflows/release.yml.
+#
+# The build mirrors what `cargo horizon-mod build` does on a mod author's machine:
+#   1. compile the official mod tool from the pinned Horizon source (it is not on crates.io)
+#   2. fetch the pinned build's SDK from the signed release, verified with Horizon's own keys
+#   3. build, then check the package with the same tool
+#
+# No secret is needed: the SDK verification uses the release keys compiled into the tool.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'create_kinetic/**'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'create_kinetic/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Horizon build the mod pins in create_kinetic/horizon-mod.toml, read by the steps below.
+  HORIZON_BUILD: db7638b30c531c7f8004fdc5b6946de468db7aac
+  HORIZON_REPO: arismoko/horizon
+  # The tool's own pinned toolchain (tools/ci/rust-version in that repository).
+  TOOLCHAIN: 1.99.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build .hmod
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Read the pinned build from the manifest
+        id: pin
+        run: |
+          # The manifest is the one source of the pin; fail loudly if it drifts from HORIZON_BUILD
+          # above rather than building against a different build than the workflow believes.
+          horizon=$(sed -n 's/^horizon = "\([0-9a-f]\{40\}\)"$/\1/p' create_kinetic/horizon-mod.toml)
+          mixins=$(sed -n 's/^mixins = "\([0-9a-f]\{40\}\)"$/\1/p' create_kinetic/horizon-mod.toml)
+          if [ -z "$horizon" ] || [ -z "$mixins" ]; then
+            echo "::error file=create_kinetic/horizon-mod.toml::could not read [native] horizon/mixins"
+            exit 1
+          fi
+          if [ "$horizon" != "$HORIZON_BUILD" ]; then
+            echo "::error::horizon-mod.toml pins $horizon but this workflow says $HORIZON_BUILD — update env.HORIZON_BUILD"
+            exit 1
+          fi
+          echo "horizon=$horizon" >> "$GITHUB_OUTPUT"
+          echo "mixins=$mixins" >> "$GITHUB_OUTPUT"
+          echo "pinned to $horizon (mixins $mixins)"
+
+      - name: Install Rust ${{ env.TOOLCHAIN }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+
+      - name: Cache the mod tool
+        uses: actions/cache@v4
+        id: tool-cache
+        with:
+          path: ~/.local/horizon-mod-tool
+          key: horizon-mod-tool-${{ env.HORIZON_REPO }}-${{ env.HORIZON_BUILD }}-${{ env.TOOLCHAIN }}-v1
+
+      # The tool lives in the game repository and is not on crates.io, so it is compiled once per
+      # pinned build and cached. Only crates/cargo-horizon-mod and its path dependencies are needed.
+      - name: Build cargo-horizon-mod
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/horizon-src"
+          mkdir -p "$work"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://codeload.github.com/${HORIZON_REPO}/tar.gz/${HORIZON_BUILD}" \
+            -o "$RUNNER_TEMP/horizon.tar.gz"
+          tar -xzf "$RUNNER_TEMP/horizon.tar.gz" -C "$work" --strip-components=1
+          cd "$work"
+          cargo build --release --locked -p cargo-horizon-mod
+          mkdir -p ~/.local/horizon-mod-tool/bin
+          cp target/release/cargo-horizon-mod ~/.local/horizon-mod-tool/bin/
+          echo "$HOME/.local/horizon-mod-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Put the tool on PATH
+        if: steps.tool-cache.outputs.cache-hit == 'true'
+        run: echo "$HOME/.local/horizon-mod-tool/bin" >> "$GITHUB_PATH"
+
+      # The SDK is a signed release of the exact build. The tool verifies it against Horizon's
+      # release keys (compiled in, no secret here), so a mirror or a tampered file is refused.
+      #
+      # HORIZON_SDK_BASE points the tool at this folder instead of GitHub's release API, which
+      # keeps the fetch to plain asset downloads and works behind a slow API rate limit.
+      - name: Fetch the pinned SDK
+        env:
+          SDK_DIR: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          tag="sdk-${HORIZON_BUILD}"
+          base="https://github.com/${HORIZON_REPO}/releases/download/${tag}"
+          mkdir -p "$SDK_DIR/$tag"
+          cd "$SDK_DIR/$tag"
+          # SHA256SUMS, its signature, the index and the surface are small; the API source is ~1.4 MB.
+          for file in SHA256SUMS SHA256SUMS.sig sdk.json surface.json api-source.tar.xz; do
+            echo "fetching $file"
+            curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors --max-time 600 \
+              "$base/$file" -o "$file"
+          done
+          ls -la
+          echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build the mod
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          # `cargo horizon-mod build` treats anything unexpected in the project folder as an error,
+          # so the SDK it fetches into .horizon/sdk would be re-created — it is fetched here once.
+          cargo-horizon-mod build
+          ls -la target/horizon-mod/
+
+      - name: Check the package
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          hmod=$(ls target/horizon-mod/*.hmod | head -1)
+          cargo-horizon-mod check "$hmod"
+          # Read the zip with Python: one toolchain everywhere, and no dependency on an `unzip`
+          # being installed. This also asserts uses.json is present and non-empty.
+          python3 - "$hmod" <<'PY'
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as package:
+              uses = json.loads(package.read("uses.json"))
+              manifest = package.read("horizon-mod.toml").decode()
+              print("--- uses.json ---")
+              print("schema", uses["schema"], "made_for", uses["made_for"],
+                    "entries", len(uses["entries"]))
+              print("--- horizon-mod.toml ---")
+              print("\n".join(manifest.splitlines()[:20]))
+          PY
+
+      # The unit tests exercise the kinetic rules with no game and no GPU; they are the cheap gate
+      # that catches a logic break before anyone loads the mod.
+      - name: Run the unit tests
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        # No Cargo.lock travels with the mod — the launcher resolves its own, and a lock for the
+        # mod author's machine is not the mod's identity — so the flags that require one
+        # (--locked) or a warm cache (--offline) do not apply: cargo resolves here instead.
+        run: cargo test
+
+      - name: Name the artifact with its revision and hash
+        id: package
+        working-directory: create_kinetic
+        run: |
+          set -euo pipefail
+          hmod=$(ls target/horizon-mod/*.hmod | head -1)
+          sha=$(sha256sum "$hmod" | cut -d' ' -f1)
+          short=$(echo "$HORIZON_BUILD" | cut -c1-7)
+          out="create_kinetic-${short}-${sha:0:8}.hmod"
+          cp "$hmod" "$RUNNER_TEMP/$out"
+          {
+            echo "path=$RUNNER_TEMP/$out"
+            echo "name=$out"
+            echo "sha256=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "package: $out"
+          echo "sha256: $sha"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: create_kinetic-${{ steps.package.outputs.sha256 }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### Build"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Horizon build | \`$HORIZON_BUILD\` |"
+            echo "| Mixins | \`${{ steps.pin.outputs.mixins }}\` |"
+            echo "| Package | \`${{ steps.package.outputs.name }}\` |"
+            echo "| SHA-256 | \`${{ steps.package.outputs.sha256 }}\` |"
+            echo
+            echo "Download it from the **Artifacts** section of this run."
+            echo "No release is published by this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"

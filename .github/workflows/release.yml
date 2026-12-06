@@ -1,0 +1,288 @@
+# Build create_kinetic.hmod and publish it as a GitHub release — manual and deliberate.
+#
+# Nothing here runs on a push. A release is a claim that this exact package is meant to be
+# distributed, so it starts with a person typing a version. The build is the same one
+# build.yml runs; the only difference is that its artifact becomes a release asset.
+#
+#   1. Actions → release → Run workflow
+#   2. enter a version such as 0.1.0 (it must match horizon-mod.toml's version)
+#   3. optionally tick prerelease
+#
+# The tag is <version> (e.g. 0.1.0); a tag that exists is refused rather than overwritten.
+
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, e.g. 0.1.0 (must match create_kinetic/horizon-mod.toml)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark the release as a pre-release'
+        required: false
+        type: boolean
+        default: false
+      notes:
+        description: 'Extra release notes (appended under the generated summary)'
+        required: false
+        type: string
+
+permissions:
+  contents: write   # publishing the release
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  HORIZON_BUILD: db7638b30c531c7f8004fdc5b6946de468db7aac
+  HORIZON_REPO: arismoko/horizon
+  TOOLCHAIN: 1.99.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # A release claims a version, so the version is checked before anything is built: it must be
+      # the manifest's, and its tag must not exist yet.
+      - name: Validate the version
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            *[!0-9A-Za-z.+-]*|'')
+              echo "::error::version must be semver-ish (letters, digits, dot, +, -), got '$VERSION'"
+              exit 1
+              ;;
+          esac
+          manifest=$(sed -n 's/^version = "\(.*\)"$/\1/p' create_kinetic/horizon-mod.toml | head -1)
+          if [ "$VERSION" != "$manifest" ]; then
+            echo "::error file=create_kinetic/horizon-mod.toml::horizon-mod.toml says version $manifest, not $VERSION — bump it in the manifest first"
+            exit 1
+          fi
+          if gh api "repos/${{ github.repository }}/git/ref/tags/$VERSION" > /dev/null 2>&1; then
+            echo "::error::tag $VERSION already exists — pick a new version"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publishing version $VERSION"
+
+      - name: Read the pinned build from the manifest
+        id: pin
+        run: |
+          set -euo pipefail
+          horizon=$(sed -n 's/^horizon = "\([0-9a-f]\{40\}\)"$/\1/p' create_kinetic/horizon-mod.toml)
+          mixins=$(sed -n 's/^mixins = "\([0-9a-f]\{40\}\)"$/\1/p' create_kinetic/horizon-mod.toml)
+          [ -n "$horizon" ] && [ -n "$mixins" ] || { echo "::error::no [native] pin in horizon-mod.toml"; exit 1; }
+          [ "$horizon" = "$HORIZON_BUILD" ] || {
+            echo "::error::horizon-mod.toml pins $horizon but this workflow says $HORIZON_BUILD"
+            exit 1
+          }
+          echo "horizon=$horizon" >> "$GITHUB_OUTPUT"
+          echo "mixins=$mixins" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust ${{ env.TOOLCHAIN }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.TOOLCHAIN }}
+
+      - name: Cache the mod tool
+        uses: actions/cache@v4
+        id: tool-cache
+        with:
+          path: ~/.local/horizon-mod-tool
+          key: horizon-mod-tool-${{ env.HORIZON_REPO }}-${{ env.HORIZON_BUILD }}-${{ env.TOOLCHAIN }}-v1
+
+      - name: Build cargo-horizon-mod
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/horizon-src"
+          mkdir -p "$work"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://codeload.github.com/${HORIZON_REPO}/tar.gz/${HORIZON_BUILD}" \
+            -o "$RUNNER_TEMP/horizon.tar.gz"
+          tar -xzf "$RUNNER_TEMP/horizon.tar.gz" -C "$work" --strip-components=1
+          cd "$work"
+          cargo build --release --locked -p cargo-horizon-mod
+          mkdir -p ~/.local/horizon-mod-tool/bin
+          cp target/release/cargo-horizon-mod ~/.local/horizon-mod-tool/bin/
+          echo "$HOME/.local/horizon-mod-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Put the tool on PATH
+        if: steps.tool-cache.outputs.cache-hit == 'true'
+        run: echo "$HOME/.local/horizon-mod-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the pinned SDK
+        env:
+          SDK_DIR: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          tag="sdk-${HORIZON_BUILD}"
+          base="https://github.com/${HORIZON_REPO}/releases/download/${tag}"
+          mkdir -p "$SDK_DIR/$tag"
+          cd "$SDK_DIR/$tag"
+          for file in SHA256SUMS SHA256SUMS.sig sdk.json surface.json api-source.tar.xz; do
+            echo "fetching $file"
+            curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors --max-time 600 \
+              "$base/$file" -o "$file"
+          done
+          ls -la
+
+      # The rules' unit tests are the cheap gate; a release that fails them is not published.
+      - name: Run the unit tests
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          rm -rf .horizon   # `build` recreates it from HORIZON_SDK_BASE
+          # No Cargo.lock travels with the mod, so --locked would refuse to create one and the
+          # local SDK path is already in place: plain `cargo test` resolves the rest.
+          cargo test
+
+      - name: Build the mod
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          cargo horizon-mod build
+          ls -la target/horizon-mod/
+
+      - name: Check the package
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          hmod=$(ls target/horizon-mod/*.hmod | head -1)
+          cargo horizon-mod check "$hmod"
+          # The package must say what it uses: that is what lets a newer game decide whether it
+          # still fits. Python reads the zip so no `unzip` binary is required.
+          python3 - "$hmod" <<'PY'
+          import json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as package:
+              uses = json.loads(package.read("uses.json"))
+          entries = len(uses["entries"])
+          print(f"uses.json: schema {uses['schema']}, made_for {uses['made_for']}, {entries} entries")
+          if entries == 0:
+              sys.exit("uses.json has no entries")
+          PY
+
+      - name: Prepare the release asset
+        id: asset
+        working-directory: create_kinetic
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          hmod=$(ls target/horizon-mod/*.hmod | head -1)
+          sha=$(sha256sum "$hmod" | cut -d' ' -f1)
+          out="create_kinetic-${VERSION}.hmod"
+          cp "$hmod" "$RUNNER_TEMP/$out"
+          echo "path=$RUNNER_TEMP/$out" >> "$GITHUB_OUTPUT"
+          echo "name=$out" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "built $out ($sha)"
+
+      # Notes state what was verified and what was not, so a download does not imply more than it is.
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.asset.outputs.name }}
+          SHA: ${{ steps.asset.outputs.sha256 }}
+          HORIZON: ${{ steps.pin.outputs.horizon }}
+          MIXINS: ${{ steps.pin.outputs.mixins }}
+          EXTRA: ${{ inputs.notes }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          # create_kinetic $VERSION
+
+          A kinetic network for Horizon (Minecraft: Java Edition 26.3 in Rust): shafts and cogwheels
+          that carry a rotation speed from a hand crank to everything they touch, after Create's own.
+
+          ## Install
+
+          One file: \`$NAME\`. Copy it into the game install's \`horizon-mods/\` folder and add
+          \`mod.create_kinetic:true\` to \`horizon-mods.txt\` beside \`options.txt\`. The launcher then
+          compiles it against the pinned build on first start (the first native build takes a while).
+
+          \`\`\`
+          sha256  $SHA
+          \`\`\`
+
+          ## Built against
+
+          | | |
+          | --- | --- |
+          | Game | 26.3 |
+          | Horizon commit | \`$HORIZON\` |
+          | horizon-mixins commit | \`$MIXINS\` |
+
+          The package carries \`uses.json\`, so a newer Horizon can say exactly what it uses and
+          whether it still fits.
+
+          ## This is native code
+
+          A native mod is compiled into the game and **runs with your rights, outside any sandbox**.
+          The Horizon launcher shows a red warning before it builds native code. This mod ships no
+          Mojang code, assets or data; its textures are drawn for it.
+
+          ## What was checked before publishing
+
+          - the kinetic rules' unit tests pass
+          - \`cargo horizon-mod check\` accepts the package
+          - \`uses.json\` lists the API the mod uses
+          - built with the pinned SDK, verified against Horizon's release keys
+
+          **Not checked:** the behaviour inside a running game. Treat it as compiling, not proven.
+          Rebuild artifacts for this run: https://github.com/$REPO/actions/runs/$RUN
+
+          $EXTRA
+          EOF
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.asset.outputs.name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--title "create_kinetic ${VERSION}" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" "$RUNNER_TEMP/$NAME" \
+            --repo "${{ github.repository }}" \
+            "${flags[@]}"
+          echo "published $(gh release view "$VERSION" --repo "${{ github.repository }}" --json url -q .url)"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.asset.outputs.name }}
+          SHA: ${{ steps.asset.outputs.sha256 }}
+        run: |
+          {
+            echo "### Released create_kinetic $VERSION"
+            echo
+            echo "\`$NAME\` — sha256 \`$SHA\`"
+            echo
+            echo "It carries \`uses.json\` and was checked with Horizon's own tool before publishing."
+          } >> "$GITHUB_STEP_SUMMARY"

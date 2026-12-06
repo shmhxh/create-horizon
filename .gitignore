@@ -1,0 +1,4 @@
+# Local SDK fetched by `cargo horizon-mod` (a fresh clone fetches it again).
+.horizon/
+# Build output.
+target/
