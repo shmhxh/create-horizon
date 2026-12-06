@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           # `cargo horizon-mod build` treats anything unexpected in the project folder as an error,
           # so the SDK it fetches into .horizon/sdk would be re-created — it is fetched here once.
-          cargo-horizon-mod build
+          cargo horizon-mod build
           ls -la target/horizon-mod/
 
       - name: Check the package
@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           hmod=$(ls target/horizon-mod/*.hmod | head -1)
-          cargo-horizon-mod check "$hmod"
+          cargo horizon-mod check "$hmod"
           # Read the zip with Python: one toolchain everywhere, and no dependency on an `unzip`
           # being installed. This also asserts uses.json is present and non-empty.
           python3 - "$hmod" <<'PY'

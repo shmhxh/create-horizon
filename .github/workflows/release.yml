@@ -141,26 +141,30 @@ jobs:
           done
           ls -la
 
-      # The rules' unit tests are the cheap gate; a release that fails them is not published.
-      - name: Run the unit tests
-        working-directory: create_kinetic
-        env:
-          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
-        run: |
-          set -euo pipefail
-          rm -rf .horizon   # `build` recreates it from HORIZON_SDK_BASE
-          # No Cargo.lock travels with the mod, so --locked would refuse to create one and the
-          # local SDK path is already in place: plain `cargo test` resolves the rest.
-          cargo test
-
+      # The build runs before the tests on purpose: only `cargo horizon-mod build` fetches and
+      # unpacks the SDK into .horizon/sdk, and `cargo test` cannot do that itself — it needs the
+      # path dependency to exist first.
       - name: Build the mod
         working-directory: create_kinetic
         env:
           HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
         run: |
           set -euo pipefail
+          rm -rf .horizon target   # a fresh fetch from HORIZON_SDK_BASE
           cargo horizon-mod build
           ls -la target/horizon-mod/
+
+      # The rules' unit tests are the cheap gate; a release that fails them is not published.
+      # They run against the SDK the build just unpacked.
+      - name: Run the unit tests
+        working-directory: create_kinetic
+        env:
+          HORIZON_SDK_BASE: ${{ runner.temp }}/sdk
+        run: |
+          set -euo pipefail
+          # No Cargo.lock travels with the mod, so --locked would refuse to create one; the SDK is
+          # already on disk from the build, so plain `cargo test` resolves the rest.
+          cargo test
 
       - name: Check the package
         working-directory: create_kinetic
