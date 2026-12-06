@@ -105,3 +105,55 @@ cargo horizon-mod build
 cargo horizon-mod check target/horizon-mod/create_kinetic.hmod
 cargo test
 ```
+
+## 实际运行记录
+
+两条流水线都在真实 GitHub Actions 上跑通了，不是纸面推演。
+
+### build.yml
+
+| run | 结果 | 说明 |
+|---|---|---|
+| [47627229782](https://github.com/shmhxh/create-horizon/actions/runs/47627229782) | ✅ success | 首次运行，缓存未命中，从源码编译工具 |
+| [47647135018](https://github.com/shmhxh/create-horizon/actions/runs/47647135018) | ✅ success | 缓存命中（`Build cargo-horizon-mod` 被 skip） |
+
+产物：`create_kinetic-db7638b-447481e5.hmod`，21,834 字节（zip 压缩后）。
+
+### release.yml
+
+| run | 结果 | 说明 |
+|---|---|---|
+| [47628093205](https://github.com/shmhxh/create-horizon/actions/runs/47628093205) | ❌ failure | **顺序 bug**，见下 |
+| [47647482233](https://github.com/shmhxh/create-horizon/actions/runs/47647482233) | ✅ success | 修复后完整发布 |
+
+### 修掉的真实 bug：test 在 build 之前
+
+第一次运行失败在 `Run the unit tests`：
+
+```
+error: no matching package named `horizon-mod-api` found
+location searched: .../create_kinetic/.horizon/sdk/api/crates/horizon-mod-api
+```
+
+原因是原写法先 `rm -rf .horizon` 再 `cargo test`。**只有 `cargo horizon-mod build` 会拉取并解包 SDK**；
+`cargo test` 只是解析路径依赖，没法自己创建它。
+
+值得记录的是：**这次失败正确地阻止了发布** —— `Check the package`、`Prepare the release asset`、
+`Publish the release` 全部 skipped，没有产出半成品 release。闸门按设计工作。
+
+修复：构建在前并接管全新开始（`rm -rf .horizon target`），单测跑在它解包的 SDK 上。
+
+### 已发布的 release
+
+[`0.1.0`](https://github.com/shmhxh/create-horizon/releases/tag/0.1.0)（pre-release，标注为流水线验证）
+
+```
+create_kinetic-0.1.0.hmod   26,854 bytes
+sha256  447481e5e5809a5aaccdae0bf96ddedc16ebae9810c10f5aa9b3718ed8673999
+```
+
+从 release URL 下载后复核过：
+
+- sha256 与 CI 摘要一致
+- 官方 `horizon-mod-package` reader → `OK, native = true`
+- `uses.json` → schema 1，158 条，`made_for` 是 pin 的 commit
