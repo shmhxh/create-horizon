@@ -1,0 +1,7 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": { "A": "minecraft:andesite", "I": "minecraft:iron_ingot" },
+  "pattern": [" I ", "IAI", " I "],
+  "result": { "count": 8, "id": "create_kinetic:shaft" }
+}
