@@ -1,0 +1,12 @@
+{
+  "pools": [
+    {
+      "bonus_rolls": 0.0,
+      "condition": { "type": "minecraft:survives_explosion" },
+      "entries": [{ "name": "create_kinetic:shaft", "type": "minecraft:item" }],
+      "rolls": 1.0
+    }
+  ],
+  "random_sequence": "create_kinetic:blocks/shaft",
+  "type": "minecraft:block"
+}
