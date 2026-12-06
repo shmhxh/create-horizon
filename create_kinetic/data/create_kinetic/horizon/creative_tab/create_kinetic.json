@@ -1,0 +1,10 @@
+{
+  "icon": "create_kinetic:hand_crank",
+  "items": [
+    "create_kinetic:shaft",
+    "create_kinetic:cogwheel",
+    "create_kinetic:large_cogwheel",
+    "create_kinetic:hand_crank"
+  ],
+  "title": "itemGroup.create_kinetic"
+}
