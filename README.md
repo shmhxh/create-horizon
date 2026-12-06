@@ -39,6 +39,8 @@ packages/
 VERIFICATION.md                      完整验证报告
 FINDINGS-uses-json.md                 关键发现：uses.json 是新工具拒绝加载的原因
 PHONE-SIDE.md                        手机端验证记录
+OFFICIAL-DOCS.md                     官方文档：native mod 构建与跨构建规则
+FINDINGS-prebuilt-sdk.md            预编译 SDK 已就位，受 rustc 版本锁定
 ```
 
 ## 复现单元测试
