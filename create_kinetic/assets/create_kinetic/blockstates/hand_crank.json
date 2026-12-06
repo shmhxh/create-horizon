@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "facing=down": { "model": "create_kinetic:block/hand_crank" },
+    "facing=up": { "model": "create_kinetic:block/hand_crank" },
+    "facing=north": { "model": "create_kinetic:block/hand_crank" },
+    "facing=south": { "model": "create_kinetic:block/hand_crank" },
+    "facing=west": { "model": "create_kinetic:block/hand_crank", "y": 90 },
+    "facing=east": { "model": "create_kinetic:block/hand_crank", "y": 270 }
+  }
+}
