@@ -1,0 +1,7 @@
+{
+  "block.create_kinetic.shaft": "Shaft",
+  "block.create_kinetic.cogwheel": "Cogwheel",
+  "block.create_kinetic.large_cogwheel": "Large Cogwheel",
+  "block.create_kinetic.hand_crank": "Hand Crank",
+  "itemGroup.create_kinetic": "Create: Kinetic"
+}
